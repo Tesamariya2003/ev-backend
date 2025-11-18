@@ -1,39 +1,44 @@
-const express = require('express');
+const express = require("express");
 const router = express.Router();
-const { body } = require('express-validator');
-const { validate } = require('../middleware/validation');
-const bookingController = require('../controllers/bookingController');
-const auth = require('../middleware/auth');
+const bookingController = require("../controllers/bookingController");
+const auth = require("../middleware/auth");
 
-// All booking routes require authentication
+// ✅ All routes below need authentication
 router.use(auth);
 
-// User booking routes
-router.post('/', [
-  body('stationId').notEmpty().withMessage('Station ID is required'),
-  body('slot.startTime').notEmpty().withMessage('Start time is required'),
-  body('slot.endTime').notEmpty().withMessage('End time is required'),
-  body('date').isISO8601().withMessage('Valid date is required'),
-  body('chargingType').isIn(['AC', 'DC', 'Fast Charging']).withMessage('Invalid charging type'),
-  validate
-], bookingController.createBooking);
+// ---------------- USER ROUTES ----------------
 
-router.get('/user', bookingController.getUserBookings);
-router.get('/:bookingId', bookingController.getBookingById);
-router.patch('/:bookingId/cancel', bookingController.cancelBooking);
+// Create a new booking
+router.post("/", bookingController.createBooking);
 
-// Station owner routes - require station role
-const checkStationOwner = (req, res, next) => {
-    if (req.user.role !== 'station') {
-        return res.status(403).json({
-            success: false,
-            message: 'Access denied. Station owner role required.'
-        });
-    }
-    next();
-};
+// Get all bookings for current logged-in user
+router.get("/user", bookingController.getUserBookings);
 
-router.get('/station/:stationId', checkStationOwner, bookingController.getStationBookings);
-router.get('/verify/:bookingCode', checkStationOwner, bookingController.verifyBooking);
+// Cancel a booking (user only)
+router.patch("/:bookingId/cancel", bookingController.cancelBooking);
+
+// ---------------- OWNER ROUTES ----------------
+
+// Get all bookings across all stations owned by this station owner
+router.get("/owner", auth, bookingController.getOwnerBookings);
+
+// Get bookings for a specific owned station
+router.get(
+  "/station/:stationId",
+  auth,
+  bookingController.getStationBookings
+);
+
+// Verify booking (via booking code)
+router.get(
+  "/verify/:bookingCode",
+  auth,
+  bookingController.verifyBooking
+);
+
+// ---------------- COMMON ----------------
+
+// Get booking by ID (works for both user & owner)
+router.get("/:bookingId", bookingController.getBookingById);
 
 module.exports = router;

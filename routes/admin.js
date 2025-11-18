@@ -1,8 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const adminController = require('../controllers/adminController');
+const reviewController = require('../controllers/reviewController'); // ✅ add this
 const auth = require('../middleware/auth');
-
+const Booking = require('../models/Booking');
 // All admin routes require authentication
 router.use(auth);
 
@@ -18,7 +19,7 @@ const checkAdmin = (req, res, next) => {
 };
 
 // Dashboard statistics
-router.get('/dashboard/stats', checkAdmin, adminController.getDashboardStats);
+router.get('/stats', checkAdmin, adminController.getDashboardStats);
 
 // User management routes
 router.get('/users', checkAdmin, adminController.getAllUsers);
@@ -32,5 +33,10 @@ router.delete('/stations/:stationId', checkAdmin, adminController.deleteStation)
 
 // Booking management routes
 router.get('/bookings', checkAdmin, adminController.getAllBookings);
+
+// ✅ NEW: Review management route (for “View All Reviews” tab)
+router.get('/reviews', checkAdmin, reviewController.getAllReviews);
+router.get("/revenue", checkAdmin, adminController.getRevenue);
+router.get('/recent-bookings', checkAdmin, adminController.getRecentBookings);
 
 module.exports = router;

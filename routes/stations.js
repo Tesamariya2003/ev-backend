@@ -1,66 +1,100 @@
-// routes/stations.js
-const express = require('express');
+const express = require("express");
 const router = express.Router();
-const { body } = require('express-validator');
-const { validate } = require('../middleware/validation');
-const stationController = require('../controllers/stationController');
-const auth = require('../middleware/auth');
+const { body } = require("express-validator");
+const { validate } = require("../middleware/validation");
+const stationController = require("../controllers/stationController");
+const auth = require("../middleware/auth");
+const multer = require("multer");
 
-// Simple location validator
-const locationValidator = (value) => {
-  if (!value) throw new Error('Location is required');
-  if (value.lat !== undefined && value.lng !== undefined) return true;
-  if (value.type === "Point" && Array.isArray(value.coordinates) && value.coordinates.length === 2) return true;
-  throw new Error('Invalid location format');
-};
+// ---------------- Multer Config ----------------
+const storage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    cb(null, "uploads/stations/");
+  },
+  filename: function (req, file, cb) {
+    const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
+    console.log("📸 Saving file:", uniqueSuffix + "-" + file.originalname);
+    cb(null, uniqueSuffix + "-" + file.originalname);
+  },
+});
 
-// Public routes
-router.get('/active', stationController.getActiveStations);
-router.get('/nearby', stationController.getNearbyStations);
-router.get('/bounds', stationController.getStationsInBounds);
-router.get('/:id', stationController.getStationById);
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (!file.mimetype.startsWith("image/")) {
+      return cb(new Error("Only image files are allowed!"), false);
+    }
+    cb(null, true);
+  },
+});
 
-// Protected routes
-router.post('/',
-  auth,
-  [
-    body('name').notEmpty().withMessage('Station name is required'),
-    body('licenseNo').notEmpty().withMessage('License number is required'),
-    body('address').notEmpty().withMessage('Address is required'),
-    body('location').custom(locationValidator),
-    body('chargingTypes').isArray().withMessage('Charging types must be an array'),
-    body('pricePerKwh').isFloat({ min: 0 }).withMessage('Price per kWh must be a positive number'),
-    body('pricePerHour').isFloat({ min: 0 }).withMessage('Price per hour must be a positive number'),
-  ],
+// ---------------- Validators ----------------
+const stationValidators = [
+  body("name").notEmpty().withMessage("Station name is required"),
+  body("licenseNo").notEmpty().withMessage("License number is required"),
+  body("address").notEmpty().withMessage("Address is required"),
+  body("pricePerKwh")
+    .isFloat({ min: 0 })
+    .withMessage("Price per kWh must be a positive number"),
+
+  // ✅ Custom validation for FormData JSON
+  body("chargingTypes").custom((val) => {
+    if (!val) throw new Error("Charging types are required");
+    const parsed = typeof val === "string" ? JSON.parse(val) : val;
+    if (!Array.isArray(parsed) || parsed.length === 0)
+      throw new Error("At least one charging type is required");
+    return true;
+  }),
+
+  // ✅ Validate location (stringified JSON from FormData)
+  body("location").custom((val) => {
+    if (!val) throw new Error("Location is required");
+    const parsed = typeof val === "string" ? JSON.parse(val) : val;
+    if (
+      !parsed.type ||
+      parsed.type !== "Point" ||
+      !Array.isArray(parsed.coordinates) ||
+      parsed.coordinates.length < 2
+    ) {
+      throw new Error("Invalid location format");
+    }
+    return true;
+  }),
+
   validate,
+];
+
+// ---------------- Routes ----------------
+
+// Public
+router.get("/active", stationController.getActiveStations);
+router.get("/nearby", stationController.getNearbyStations);
+router.get("/nearest", stationController.getNearestStation);
+router.get("/bounds", stationController.getStationsInBounds);
+
+// Station owner routes
+router.get("/mine", auth, stationController.getMyStations);
+
+router.post(
+  "/",
+  auth,
+  upload.array("photos", 5),
+  stationValidators, // ✅ new validators
   stationController.createStation
 );
 
-router.get('/my-stations', auth, stationController.getMyStations);
-
-router.put('/:id',
+router.patch(
+  "/:id",
   auth,
-  [
-    body('name').optional().notEmpty().withMessage('Station name cannot be empty'),
-    body('licenseNo').optional().notEmpty().withMessage('License number cannot be empty'),
-    body('address').optional().notEmpty().withMessage('Address cannot be empty'),
-    body('location').optional().custom(locationValidator),
-    body('chargingTypes').optional().isArray().withMessage('Charging types must be an array'),
-    body('pricePerKwh').optional().isFloat({ min: 0 }).withMessage('Price per kWh must be a positive number'),
-    body('pricePerHour').optional().isFloat({ min: 0 }).withMessage('Price per hour must be a positive number'),
-  ],
+  upload.array("photos", 5),
   validate,
   stationController.updateStation
 );
 
-router.put('/:stationId/location',
-  auth,
-  [
-    body('lat').isFloat().withMessage('Latitude must be a number'),
-    body('lng').isFloat().withMessage('Longitude must be a number'),
-  ],
-  validate,
-  stationController.updateStationLocation
-);
+router.patch("/:id/slot", auth, stationController.updateSlotStatus);
+
+// ⚠️ Keep last
+router.get("/:id", stationController.getStationById);
 
 module.exports = router;

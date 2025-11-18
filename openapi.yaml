@@ -1,0 +1,84 @@
+openapi: 3.0.3
+info:
+  title: EV Charging App API
+  version: 1.1.0
+servers:
+  - url: https://api.example.com
+paths:
+  /api/auth/register:
+    post:
+      summary: Register (role=user|station)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                email: { type: string }
+                password: { type: string }
+                role: { type: string, enum: [user, station, admin] }
+      responses:
+        '201':
+          description: Created
+  /api/auth/login:
+    post:
+      summary: Login
+      responses:
+        '200': { description: OK }
+  /api/stations/nearest:
+    get:
+      summary: Find nearest active station
+      parameters:
+        - in: query
+          name: lat
+          schema: { type: number }
+        - in: query
+          name: lng
+          schema: { type: number }
+      responses:
+        '200': { description: OK }
+  /api/stations/nearby:
+    get:
+      summary: Stations within radius (km)
+      parameters:
+        - in: query
+          name: lat
+          schema: { type: number }
+        - in: query
+          name: lng
+          schema: { type: number }
+        - in: query
+          name: radius
+          schema: { type: number, default: 10 }
+      responses:
+        '200': { description: OK }
+  /api/bookings:
+    post:
+      summary: Create booking
+      responses:
+        '201': { description: Created }
+    get:
+      summary: Get my bookings
+      responses:
+        '200': { description: OK }
+  /api/owner/dashboard:
+    get:
+      summary: Station owner dashboard
+      responses:
+        '200': { description: OK }
+  /api/profile/me:
+    get:
+      summary: Get my profile
+      responses:
+        '200': { description: OK }
+  /api/stations/{stationId}/reviews:
+    get:
+      summary: List reviews
+      responses:
+        '200': { description: OK }
+    post:
+      summary: Add review
+      responses:
+        '201': { description: Created }

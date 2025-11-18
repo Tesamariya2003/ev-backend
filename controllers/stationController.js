@@ -1,363 +1,446 @@
 // controllers/stationController.js
-const Station = require('../models/Station');
-const mongoose = require('mongoose');
+const Station = require("../models/Station");
+const mongoose = require("mongoose");
+const Booking = require("../models/Booking");
+const { generateSlotsFor7Days } = require("../utils/generateSlots");
+const AppError = require("../utils/AppError");
+const catchAsync = require("../utils/catchAsync");
 
-// ✅ Make sure ALL functions are properly exported
+// Utility to convert meters to km
+const metersToKm = (m) => (m || 0) / 1000;
 
-// Get all active stations
-exports.getActiveStations = async (req, res) => {
+/* ---------------------------------------------------------------------------
+ * GET ACTIVE STATIONS
+ * ---------------------------------------------------------------------------*/
+exports.getActiveStations = async (req, res, next) => {
   try {
-    const stations = await Station.find({ status: 'active' }).populate('owner', 'name');
-    
-    const stationsWithDetails = stations.map(station => ({
+    const stations = await Station.find({ status: "active" }).populate(
+      "owner",
+      "name"
+    );
+    res.json({ success: true, data: stations });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/* ---------------------------------------------------------------------------
+ * GET STATION BY ID (with booked slots)
+ * ---------------------------------------------------------------------------*/
+/* ---------------------------------------------------------------------------
+ * GET STATION BY ID (Always return consistent bookedSlots)
+ * ---------------------------------------------------------------------------*/
+exports.getStationById = catchAsync(async (req, res, next) => {
+  const station = await Station.findById(req.params.id)
+    .select("-__v")
+    .populate("owner", "name email");
+
+  if (!station) {
+    return next(new AppError("Station not found", 404));
+  }
+
+  // Normalize date/time helpers
+  const normalizeDate = (d) => new Date(d).toISOString().split("T")[0];
+  const normalizeTime = (t) => (t ? t.split(":").slice(0, 2).join(":") : "");
+
+  // 🔍 Find all future bookings for this station
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const bookings = await Booking.find({
+    stationId: station._id,
+    status: { $in: ["confirmed", "pending"] },
+    "slot.date": { $gte: today },
+  });
+
+  // 🟥 Normalize booked slot data for the frontend
+  const bookedSlots = bookings.map((b) => ({
+    startTime: normalizeTime(b.slot.startTime),
+    endTime: normalizeTime(b.slot.endTime),
+    date: normalizeDate(b.slot.date),
+    chargingType: b.slot.chargingType?.toUpperCase?.() || "AC",
+  }));
+
+  // ✅ Return full station + consistent bookedSlots
+  res.status(200).json({
+    success: true,
+    data: {
       ...station.toObject(),
-      availableSlots: station.slots?.filter(slot => slot.status === 'available').length || 0
-    }));
+      bookedSlots,
+    },
+  });
+});
 
-    res.json({
-      success: true,
-      stations: stationsWithDetails
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
-  }
-};
-
-// Get nearby stations
-exports.getNearbyStations = async (req, res) => {
+/* ---------------------------------------------------------------------------
+ * CREATE STATION
+ * ---------------------------------------------------------------------------*/
+exports.createStation = async (req, res, next) => {
   try {
-    const { lat, lng, radius = 10, chargingType, maxPrice } = req.query;
-
-    if (!lat || !lng) {
-      return res.status(400).json({
-        success: false,
-        message: 'Current location coordinates are required'
-      });
-    }
-
-    const userLat = parseFloat(lat);
-    const userLng = parseFloat(lng);
-
-    let query = { status: 'active' };
-    if (chargingType) query.chargingTypes = chargingType;
-    if (maxPrice) query.pricePerHour = { $lte: parseFloat(maxPrice) };
-
-    const stations = await Station.find(query).populate('owner', 'name');
-
-    // Calculate distance for each station
-    const nearbyStations = stations
-      .map(station => {
-        const distance = calculateDistance(
-          userLat,
-          userLng,
-          station.location.coordinates[1],
-          station.location.coordinates[0]
-        );
-        return {
-          ...station.toObject(),
-          distance: parseFloat(distance.toFixed(2)),
-          availableSlots: station.slots?.filter(slot => slot.status === 'available').length || 0
-        };
-      })
-      .filter(station => station.distance <= radius)
-      .sort((a, b) => a.distance - b.distance);
-
-    res.json({
-      success: true,
-      stations: nearbyStations
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
-  }
-};
-
-// Get stations in map bounds
-exports.getStationsInBounds = async (req, res) => {
-  try {
-    const { north, south, east, west } = req.query;
-    if (!north || !south || !east || !west) {
-      return res.status(400).json({
-        success: false,
-        message: 'Map bounds are required'
-      });
-    }
-
-    const stations = await Station.find({
-      status: 'active',
-      'location.coordinates.1': { $gte: parseFloat(south), $lte: parseFloat(north) },
-      'location.coordinates.0': { $gte: parseFloat(west), $lte: parseFloat(east) }
-    }).populate('owner', 'name');
-
-    const stationsWithDetails = stations.map(station => ({
-      ...station.toObject(),
-      availableSlots: station.slots?.filter(slot => slot.status === 'available').length || 0
-    }));
-
-    res.json({
-      success: true,
-      stations: stationsWithDetails
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
-  }
-};
-
-// Get station by ID
-exports.getStationById = async (req, res) => {
-  try {
-    const { id } = req.params;
-    
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid station ID format'
-      });
-    }
-
-    const station = await Station.findById(id).populate('owner', 'name');
-    
-    if (!station) {
-      return res.status(404).json({
-        success: false,
-        message: 'Station not found'
-      });
-    }
-
-    res.json({
-      success: true,
-      station: {
-        ...station.toObject(),
-        availableSlots: station.slots?.filter(slot => slot.status === 'available').length || 0
-      }
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
-  }
-};
-
-// Create new station
-exports.createStation = async (req, res) => {
-  try {
-    const { name, licenseNo, address, location, chargingTypes, pricePerKwh, pricePerHour } = req.body;
-
-    // Check if license number already exists
-    const existingStation = await Station.findOne({ licenseNo });
-    if (existingStation) {
-      return res.status(400).json({
-        success: false,
-        message: 'License number already registered'
-      });
-    }
-
-    const station = new Station({
+    let {
       name,
-      owner: req.user._id,
       licenseNo,
       address,
-      location: {
-        type: 'Point',
-        coordinates: [location.lng, location.lat]
-      },
       chargingTypes,
       pricePerKwh,
-      pricePerHour,
-      status: 'pending'
-    });
+      location,
+      openingTime,
+      closingTime,
+      powerRatings,
+      slotDurations,
+    } = req.body;
 
-    await station.save();
+    if (req.user.role !== "station") {
+      return res.status(403).json({
+        success: false,
+        message: "Only station owners can create stations",
+      });
+    }
+
+    pricePerKwh = Number(pricePerKwh);
+
+    // Parse stringified inputs
+    if (typeof chargingTypes === "string") {
+      try {
+        chargingTypes = JSON.parse(chargingTypes);
+      } catch {
+        chargingTypes = [chargingTypes];
+      }
+    }
+
+    if (typeof powerRatings === "string") powerRatings = JSON.parse(powerRatings);
+    if (typeof slotDurations === "string") slotDurations = JSON.parse(slotDurations);
+
+    if (typeof location === "string") {
+      try {
+        location = JSON.parse(location);
+      } catch {
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid location format" });
+      }
+    }
+
+    // Convert 12h to 24h
+    function to24Hour(timeStr) {
+      const [time, modifier] = timeStr.split(" ");
+      let [hours, minutes] = time.split(":").map(Number);
+      if (modifier?.toUpperCase() === "PM" && hours !== 12) hours += 12;
+      if (modifier?.toUpperCase() === "AM" && hours === 12) hours = 0;
+      return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+    }
+
+    openingTime = to24Hour(openingTime);
+    closingTime = to24Hour(closingTime);
+
+    // Handle photos
+    const photos = req.files
+      ? req.files.map((f) => ({
+          filename: f.filename,
+          url: `/uploads/stations/${f.filename}`,
+        }))
+      : [];
+
+    // Generate slots for 7 days for all charging types
+    let allSlots = [];
+
+    if (!chargingTypes || !Array.isArray(chargingTypes) || chargingTypes.length === 0) {
+  throw new AppError("At least one charging type is required", 400);
+}
+
+// 🔥 Normalize all types to uppercase to match schema enum
+chargingTypes = chargingTypes.map((t) => t.toString().trim().toUpperCase());
+
+for (const type of chargingTypes) {
+  if (!type) continue;
+
+  const duration =
+    type === "AC"
+      ? slotDurations?.AC || 60
+      : type === "DC"
+      ? slotDurations?.DC || 30
+      : slotDurations?.FAST || 20;
+
+  const typeSlots = generateSlotsFor7Days(
+    openingTime,
+    closingTime,
+    duration,
+    [type]
+  );
+
+  // Ensure slot chargingType also uppercase
+  typeSlots.forEach((s) => {
+    s.chargingType = type.toUpperCase();
+  });
+
+  allSlots.push(...typeSlots);
+}
+
+    // Create station
+    const station = await Station.create({
+      name,
+      licenseNo,
+      address,
+      chargingTypes,
+      pricePerKwh,
+      powerRatings,
+      slotDurations,
+      location,
+      openingTime,
+      closingTime,
+      slots: allSlots,
+      photos,
+      owner: req.user._id,
+      status: "pending",
+    });
 
     res.status(201).json({
       success: true,
-      message: 'Station created successfully. Awaiting admin approval.',
-      station
+      message: "✅ Station created successfully and is pending admin approval.",
+      data: station,
     });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
+  } catch (e) {
+    console.error("❌ createStation error:", e);
+    next(e);
   }
 };
 
-// Get user's stations
-exports.getMyStations = async (req, res) => {
-  try {
-    console.log('🔍 getMyStations called - User ID:', req.user._id);
-    console.log('🔍 User object:', req.user);
-    
-    const stations = await Station.find({ owner: req.user._id }).populate('owner', 'name');
-    
-    console.log('🔍 Found stations:', stations.length);
-    console.log('🔍 Stations:', stations);
-
-    const stationsWithDetails = stations.map(station => ({
-      ...station.toObject(),
-      availableSlots: station.slots?.filter(slot => slot.status === 'available').length || 0
-    }));
-
-    console.log('🔍 Sending response with stations:', stationsWithDetails.length);
-    
-    res.json({
-      success: true,
-      stations: stationsWithDetails
-    });
-  } catch (error) {
-    console.error('❌ Error in getMyStations:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
-  }
-};
-
-// Update station
-exports.updateStation = async (req, res) => {
+/* ---------------------------------------------------------------------------
+ * UPDATE STATION (with role check + photo update)
+ * ---------------------------------------------------------------------------*/
+exports.updateStation = async (req, res, next) => {
   try {
     const { id } = req.params;
-    
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid station ID format'
-      });
-    }
+    const update = req.body;
 
     const station = await Station.findById(id);
-    
-    if (!station) {
-      return res.status(404).json({
-        success: false,
-        message: 'Station not found'
-      });
-    }
+    if (!station)
+      return res.status(404).json({ success: false, message: "Station not found" });
 
-    // Check ownership
-    if (station.owner.toString() !== req.user._id.toString()) {
+    const isOwner = String(station.owner) === String(req.user._id);
+    const isAdmin = req.user.role === "admin";
+
+    if (!isOwner && !isAdmin) {
       return res.status(403).json({
         success: false,
-        message: 'Access denied. You can only update your own stations'
+        message: "Not authorized to update this station",
       });
     }
 
-    const updates = { ...req.body };
-    
-    // Handle location format
-    if (updates.location) {
-      updates.location = {
-        type: 'Point',
-        coordinates: [updates.location.lng, updates.location.lat]
-      };
-    }
+    if (update.name) station.name = update.name;
+    if (update.address) station.address = update.address;
+    if (update.pricePerKwh) station.pricePerKwh = update.pricePerKwh;
 
-    // Remove restricted fields
-    delete updates.owner;
-    delete updates.status;
-    delete updates._id;
-
-    const updatedStation = await Station.findByIdAndUpdate(
-      id,
-      updates,
-      { new: true, runValidators: true }
-    ).populate('owner', 'name');
-
-    res.json({
-      success: true,
-      message: 'Station updated successfully',
-      station: updatedStation
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
-  }
-};
-
-// Update station location
-exports.updateStationLocation = async (req, res) => {
+if (update.chargingTypes) {
   try {
-    const { stationId } = req.params;
-    const { lat, lng } = req.body;
+    station.chargingTypes =
+      typeof update.chargingTypes === "string"
+        ? JSON.parse(update.chargingTypes)
+        : update.chargingTypes;
+  } catch {
+    station.chargingTypes = [update.chargingTypes];
+  }
 
-    if (!mongoose.Types.ObjectId.isValid(stationId)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid station ID format'
-      });
+  // ✅ Normalize after parsing
+  station.chargingTypes = station.chargingTypes.map((t) =>
+    t.toString().trim().toUpperCase()
+  );
+}
+
+
+    if (req.files && req.files.length > 0) {
+      station.photos = req.files.map((f) => ({
+        filename: f.filename,
+        url: `/uploads/stations/${f.filename}`,
+      }));
     }
-
-    if (lat === undefined || lng === undefined) {
-      return res.status(400).json({
-        success: false,
-        message: 'Latitude and Longitude are required'
-      });
-    }
-
-    const station = await Station.findById(stationId);
-    if (!station) {
-      return res.status(404).json({
-        success: false,
-        message: 'Station not found'
-      });
-    }
-
-    // Check ownership
-    if (station.owner.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied. You can only update your own stations'
-      });
-    }
-
-    station.location = {
-      type: 'Point',
-      coordinates: [parseFloat(lng), parseFloat(lat)]
-    };
 
     await station.save();
 
     res.json({
       success: true,
-      message: 'Station location updated successfully',
-      station
+      message: "Station updated successfully",
+      data: station,
     });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error.message
-    });
+  } catch (e) {
+    console.error("❌ updateStation error:", e);
+    next(e);
   }
 };
 
-// Helper function for distance calculation
-function calculateDistance(lat1, lon1, lat2, lon2) {
-  const R = 6371; // Earth radius in km
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-    Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
-}
+/* ---------------------------------------------------------------------------
+ * GET NEARBY STATIONS
+ * ---------------------------------------------------------------------------*/
+exports.getNearbyStations = async (req, res, next) => {
+  try {
+    let { lat, lng, radius = 10, chargingType, maxPrice } = req.query;
+
+    lat = parseFloat(lat);
+    lng = parseFloat(lng);
+    radius = parseFloat(radius);
+
+    if (isNaN(lat) || isNaN(lng)) {
+      return res.status(400).json({
+        success: false,
+        message: "Latitude and longitude are required as query params.",
+      });
+    }
+
+    const pipeline = [
+      {
+        $geoNear: {
+          near: { type: "Point", coordinates: [lng, lat] },
+          distanceField: "distanceMeters",
+          spherical: true,
+          maxDistance: radius * 1000,
+          query: { status: "active" },
+        },
+      },
+      ...(chargingType ? [{ $match: { chargingTypes: chargingType } }] : []),
+      ...(maxPrice
+        ? [{ $match: { pricePerKwh: { $lte: Number(maxPrice) } } }]
+        : []),
+      {
+        $addFields: {
+          distanceKm: { $divide: ["$distanceMeters", 1000] },
+          availableSlots: {
+            $size: {
+              $filter: {
+                input: "$slots",
+                as: "s",
+                cond: { $eq: ["$$s.status", "available"] },
+              },
+            },
+          },
+        },
+      },
+      { $project: { distanceMeters: 0, __v: 0 } },
+    ];
+
+    const stations = await Station.aggregate(pipeline);
+    res.json({ success: true, count: stations.length, data: stations });
+  } catch (e) {
+    console.error("❌ Error in getNearbyStations:", e);
+    next(e);
+  }
+};
+
+/* ---------------------------------------------------------------------------
+ * GET NEAREST STATION
+ * ---------------------------------------------------------------------------*/
+exports.getNearestStation = async (req, res, next) => {
+  try {
+    const { lat, lng } = req.query;
+    if (!lat || !lng)
+      return res
+        .status(400)
+        .json({ success: false, message: "lat,lng required" });
+
+    const result = await Station.aggregate([
+      {
+        $geoNear: {
+          near: { type: "Point", coordinates: [parseFloat(lng), parseFloat(lat)] },
+          distanceField: "distanceMeters",
+          spherical: true,
+          query: { status: "active" },
+        },
+      },
+      { $addFields: { distanceKm: { $divide: ["$distanceMeters", 1000] } } },
+      { $sort: { distanceMeters: 1 } },
+      { $limit: 1 },
+    ]);
+
+    res.json({ success: true, data: result[0] || null });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/* ---------------------------------------------------------------------------
+ * GET STATIONS IN BOUNDS
+ * ---------------------------------------------------------------------------*/
+exports.getStationsInBounds = async (req, res, next) => {
+  try {
+    const { north, south, east, west } = req.query;
+    if ([north, south, east, west].some((v) => v === undefined)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "north,south,east,west required" });
+    }
+    const stations = await Station.find({
+      location: {
+        $geoWithin: {
+          $box: [
+            [parseFloat(west), parseFloat(south)],
+            [parseFloat(east), parseFloat(north)],
+          ],
+        },
+      },
+      status: "active",
+    });
+    res.json({ success: true, data: stations });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/* ---------------------------------------------------------------------------
+ * GET MY STATIONS
+ * ---------------------------------------------------------------------------*/
+exports.getMyStations = async (req, res, next) => {
+  try {
+    const stations = await Station.find({ owner: req.user._id }).populate(
+      "owner",
+      "name email"
+    );
+
+    res.status(200).json({
+      success: true,
+      count: stations.length,
+      data: stations,
+    });
+  } catch (e) {
+    next(e);
+  }
+};
+
+/* ---------------------------------------------------------------------------
+ * UPDATE SLOT STATUS
+ * ---------------------------------------------------------------------------*/
+exports.updateSlotStatus = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { date, startTime, endTime, chargingType, status } = req.body;
+
+    const station = await Station.findOneAndUpdate(
+      { _id: id, owner: req.user._id },
+      {
+        $set: { "slots.$[elem].status": status },
+      },
+      {
+        arrayFilters: [
+          {
+            "elem.date": new Date(date),
+            "elem.startTime": startTime,
+            "elem.endTime": endTime,
+            "elem.chargingType": chargingType,
+          },
+        ],
+        new: true,
+      }
+    );
+
+    if (!station) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Station or slot not found" });
+    }
+
+    res.json({
+      success: true,
+      message: "Slot updated successfully",
+      data: station,
+    });
+  } catch (err) {
+    next(err);
+  }
+};

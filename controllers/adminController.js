@@ -17,7 +17,7 @@ exports.getDashboardStats = async (req, res, next) => {
             { $match: { status: 'completed' } },
             { $group: { _id: null, totalRevenue: { $sum: '$price' } } }
         ]);
-        
+
         const totalRevenue = revenueResult.length > 0 ? revenueResult[0].totalRevenue : 0;
 
         res.json({
@@ -40,7 +40,7 @@ exports.getDashboardStats = async (req, res, next) => {
 exports.getAllUsers = async (req, res, next) => {
     try {
         const { page = 1, limit = 10, search = '' } = req.query;
-        
+
         const query = { role: 'user' };
         if (search) {
             query.$or = [
@@ -59,12 +59,10 @@ exports.getAllUsers = async (req, res, next) => {
 
         res.json({
             success: true,
-            data: {
-                users,
-                totalPages: Math.ceil(total / limit),
-                currentPage: parseInt(page),
-                total
-            }
+            users,
+            totalPages: Math.ceil(total / limit),
+            currentPage: parseInt(page),
+            total
         });
     } catch (error) {
         next(error);
@@ -99,7 +97,7 @@ exports.toggleUserStatus = async (req, res, next) => {
 exports.getAllStations = async (req, res, next) => {
     try {
         const { page = 1, limit = 10, status, search = '' } = req.query;
-        
+
         const query = {};
         if (status) query.status = status;
         if (search) {
@@ -164,7 +162,7 @@ exports.approveStation = async (req, res, next) => {
     try {
         const station = await Station.findByIdAndUpdate(
             req.params.id,
-            { 
+            {
                 status: 'active',
                 // Create default slots when approving
                 $setOnInsert: {
@@ -196,10 +194,10 @@ exports.approveStation = async (req, res, next) => {
 exports.getAllBookings = async (req, res, next) => {
     try {
         const { page = 1, limit = 10, status, startDate, endDate } = req.query;
-        
+
         const query = {};
         if (status) query.status = status;
-        
+
         // Date range filter
         if (startDate || endDate) {
             query.createdAt = {};
@@ -252,4 +250,59 @@ exports.deleteStation = async (req, res, next) => {
     } catch (error) {
         next(error);
     }
+};
+exports.getRecentBookings = async (req, res) => {
+  try {
+    const bookings = await Booking.find()
+      .populate("userId", "name")
+      .populate("stationId", "name")
+      .sort({ createdAt: -1 })
+      .limit(5); // only latest 5
+
+    res.status(200).json({ bookings });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+exports.getRevenue = async (req, res) => {
+  try {
+    // Total revenue = all confirmed bookings
+    const total = await Booking.aggregate([
+      { $match: { status: "confirmed" } },
+      { $group: { _id: null, totalRevenue: { $sum: "$price" } } },
+    ]);
+
+    // Revenue per station
+    const stationRevenue = await Booking.aggregate([
+      { $match: { status: "confirmed" } },
+      {
+        $group: {
+          _id: "$stationId",
+          totalRevenue: { $sum: "$price" },
+        },
+      },
+      {
+        $lookup: {
+          from: "stations",
+          localField: "_id",
+          foreignField: "_id",
+          as: "station",
+        },
+      },
+      {
+        $project: {
+          stationName: { $arrayElemAt: ["$station.name", 0] },
+          totalRevenue: 1,
+        },
+      },
+    ]);
+
+    res.json({
+      success: true,
+      totalRevenue: total[0]?.totalRevenue || 0,
+      stationRevenue,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
 };
